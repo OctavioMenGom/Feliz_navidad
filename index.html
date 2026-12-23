@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Feliz navidad, los tqm</title>
+  <meta name="description" content="Animación navideña de un árbol de Navidad — Feliz navidad, los tqm" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-page: #040711;
+      --bg-card: #070B19;
+      --border-glow: rgba(255, 215, 102, 0.22);
+      --text-muted: #9fb0cc;
+      --gold: #ffd166;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 16px;
+      background: radial-gradient(circle at 50% 20%, #0d1630 0%, var(--bg-page) 70%);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: #eef4ff;
+    }
+
+    .stage-frame {
+      position: relative;
+      width: min(820px, 100%);
+      aspect-ratio: 820 / 720;
+      max-height: 86dvh;
+      border-radius: 18px;
+      overflow: hidden;
+      background: var(--bg-card);
+      border: 1px solid var(--border-glow);
+      box-shadow:
+        0 20px 60px rgba(0, 0, 0, 0.65),
+        0 0 40px rgba(255, 209, 102, 0.08);
+    }
+
+    .stage-frame canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: center;
+      min-height: 38px;
+    }
+
+    .replay-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 209, 102, 0.4);
+      background: rgba(255, 209, 102, 0.1);
+      color: #ffe8a3;
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s ease, transform 0.15s ease, opacity 0.25s ease;
+    }
+
+    .replay-btn:hover {
+      background: rgba(255, 209, 102, 0.2);
+      transform: translateY(-1px);
+    }
+
+    .replay-btn:active {
+      transform: translateY(0);
+    }
+
+    .status-note {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="stage-frame" aria-label="Animación navideña de un árbol de Navidad">
+    <canvas id="art-canvas"></canvas>
+    <canvas id="overlay-canvas"></canvas>
+  </main>
+
+  <div class="controls">
+    <button id="replay-btn" class="replay-btn" type="button">Repetir animación</button>
+    <p id="status-note" class="status-note">Dibujando árbol de Navidad…</p>
+  </div>
+
+  <script>
+    (() => {
+      const LOGICAL_W = 820;
+      const LOGICAL_H = 720;
+
+      const BG_COLOR = "#070B19";
+      const SNOW_BASE_COLOR = "#13203B";
+      const SNOW_CREST_COLOR = "#D8E8F8";
+      const TRUNK_COLOR = "#5C3A21";
+      const TRUNK_SHADOW = "#3E2513";
+
+      const TREE_TIERS = [
+        [-145, -55, 175, "#0B4624"],
+        [-85, 5, 142, "#0E582D"],
+        [-25, 60, 110, "#126B37"],
+        [30, 115, 78, "#167D41"],
+        [85, 185, 48, "#1B8F4B"],
+      ];
+
+      const LIGHT_COLORS = [
+        "#FF4D6D",
+        "#FFD166",
+        "#06D6A0",
+        "#4CC9F0",
+        "#F72585",
+        "#FFF3B0",
+      ];
+
+      const ORNAMENT_PALETTE = [
+        ["#D62828", "#FF758F"],
+        ["#F77F00", "#FCBF49"],
+        ["#3A86FF", "#8ECAE6"],
+        ["#9B5DE5", "#E0AAFF"],
+        ["#FFD166", "#FFF3B0"],
+      ];
+
+      const artCanvas = document.getElementById("art-canvas");
+      const overlayCanvas = document.getElementById("overlay-canvas");
+      const replayBtn = document.getElementById("replay-btn");
+      const statusNote = document.getElementById("status-note");
+
+      const artCtx = artCanvas.getContext("2d");
+      const overlayCtx = overlayCanvas.getContext("2d");
+
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let runToken = 0;
+
+      function setupCanvases() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        for (const canvas of [artCanvas, overlayCanvas]) {
+          canvas.width = LOGICAL_W * dpr;
+          canvas.height = LOGICAL_H * dpr;
+        }
+        artCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      // Conversión de coordenadas estilo turtle (centro en 0,0; +y arriba) a Canvas
+      const cx = (x) => LOGICAL_W / 2 + x;
+      const cy = (y) => LOGICAL_H / 2 - y;
+
+      function createRng(seed) {
+        let state = seed >>> 0;
+        return () => {
+          state += 0x6D2B79F5;
+          let t = state;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const randInt = (rng, min, max) => Math.floor(rng() * (max - min + 1)) + min;
+      const randChoice = (rng, arr) => arr[Math.floor(rng() * arr.length)];
+      const randUniform = (rng, min, max) => min + rng() * (max - min);
+
+      function sleep(ms, token) {
+        return new Promise((resolve, reject) => {
+          setTimeout(() => {
+            if (token !== runToken) {
+              reject(new Error("cancelled"));
+            } else {
+              resolve();
+            }
+          }, ms);
+        });
+      }
+
+      function drawDot(ctx, x, y, diameter, color) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(cx(x), cy(y), diameter / 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawLineSegment(ctx, x1, y1, x2, y2, color, width = 2) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(cx(x1), cy(y1));
+        ctx.lineTo(cx(x2), cy(y2));
+        ctx.stroke();
+      }
+
+      // Dibuja el cursor de tortuga en el canvas superior
+      function drawTurtleCursor(x, y, angleRad, color = "#74C69D", visible = true) {
+        overlayCtx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+        if (!visible) return;
+
+        overlayCtx.save();
+        overlayCtx.translate(cx(x), cy(y));
+        overlayCtx.rotate(-angleRad);
+
+        // Patas y cabeza sutiles estilo turtle
+        overlayCtx.fillStyle = color;
+        for (const [lx, ly] of [[-4, -6], [4, -6], [-4, 6], [4, 6]]) {
+          overlayCtx.beginPath();
+          overlayCtx.arc(lx, ly, 2.2, 0, Math.PI * 2);
+          overlayCtx.fill();
+        }
+        overlayCtx.beginPath();
+        overlayCtx.arc(8, 0, 3.1, 0, Math.PI * 2);
+        overlayCtx.fill();
+
+        // Caparazón
+        overlayCtx.beginPath();
+        overlayCtx.ellipse(0, 0, 6.5, 5.2, 0, 0, Math.PI * 2);
+        overlayCtx.fill();
+        overlayCtx.strokeStyle = "#1B4332";
+        overlayCtx.lineWidth = 1.2;
+        overlayCtx.stroke();
+
+        overlayCtx.restore();
+      }
+
+      async function moveSmooth(
+        state,
+        x2,
+        y2,
+        { steps = 12, delay = 12, draw = true, strokeColor = "#FFFFFF", lineWidth = 2, turtleColor = "#74C69D", token }
+      ) {
+        const x1 = state.x;
+        const y1 = state.y;
+        let prevX = x1;
+        let prevY = y1;
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+
+        for (let i = 1; i <= steps; i++) {
+          const ratio = i / steps;
+          const nx = x1 + (x2 - x1) * ratio;
+          const ny = y1 + (y2 - y1) * ratio;
+          if (draw) {
+            drawLineSegment(artCtx, prevX, prevY, nx, ny, strokeColor, lineWidth);
+          }
+          drawTurtleCursor(nx, ny, angle, turtleColor, true);
+          prevX = nx;
+          prevY = ny;
+          await sleep(delay, token);
+        }
+
+        state.x = x2;
+        state.y = y2;
+        state.angle = angle;
+      }
+
+      function fillPolygon(points, fillColor, strokeColor = null, lineWidth = 2) {
+        if (!points.length) return;
+        artCtx.beginPath();
+        artCtx.moveTo(cx(points[0][0]), cy(points[0][1]));
+        for (let i = 1; i < points.length; i++) {
+          artCtx.lineTo(cx(points[i][0]), cy(points[i][1]));
+        }
+        artCtx.closePath();
+        artCtx.fillStyle = fillColor;
+        artCtx.fill();
+        if (strokeColor) {
+          artCtx.strokeStyle = strokeColor;
+          artCtx.lineWidth = lineWidth;
+          artCtx.lineJoin = "round";
+          artCtx.stroke();
+        }
+      }
+
+      async function drawSkyStars(token) {
+        const rng = createRng(2412);
+        const twinkleStars = [];
+        for (let i = 0; i < 42; i++) {
+          const x = randInt(rng, -390, 390);
+          const y = randInt(rng, -120, 330);
+          if (Math.abs(x) < 185 && y < 235) continue;
+          const size = randChoice(rng, [2, 2.5, 3, 4]);
+          const color = randChoice(rng, ["#FFFFFF", "#E6F1FF", "#FFE8A3"]);
+          drawDot(artCtx, x, y, size, color);
+          twinkleStars.push([x, y, size]);
+          await sleep(10, token);
+        }
+        return twinkleStars;
+      }
+
+      async function drawSnowGround(token) {
+        const basePoints = [[-420, -210]];
+        for (let x = -420; x <= 420; x += 30) {
+          basePoints.push([x, -205 + 14 * Math.sin(x / 160)]);
+        }
+        basePoints.push([420, -370], [-420, -370]);
+        fillPolygon(basePoints, SNOW_BASE_COLOR);
+        await sleep(20, token);
+
+        const crestPoints = [];
+        for (let i = 0; i <= 40; i++) {
+          const angle = (Math.PI * i) / 40;
+          crestPoints.push([-230 + 460 * (i / 40), -212 + 24 * Math.sin(angle)]);
+        }
+        for (let i = 40; i >= 0; i--) {
+          const angle = (Math.PI * i) / 40;
+          crestPoints.push([-230 + 460 * (i / 40), -220 - 12 * Math.sin(angle)]);
+        }
+        fillPolygon(crestPoints, SNOW_CREST_COLOR);
+        await sleep(20, token);
+      }
+
+      async function drawTrunk(state, token) {
+        state.x = -20;
+        state.y = -208;
+        const opts = { strokeColor: "#8D5B4C", lineWidth: 2, turtleColor: "#8D5B4C", token };
+
+        await moveSmooth(state, 20, -208, { ...opts, steps: 8, delay: 12 });
+        await moveSmooth(state, 16, -140, { ...opts, steps: 10, delay: 12 });
+        await moveSmooth(state, -16, -140, { ...opts, steps: 8, delay: 12 });
+        await moveSmooth(state, -20, -208, { ...opts, steps: 10, delay: 12 });
+
+        fillPolygon(
+          [
+            [-20, -208],
+            [20, -208],
+            [16, -140],
+            [-16, -140],
+          ],
+          TRUNK_COLOR,
+          "#8D5B4C",
+          2
+        );
+
+        fillPolygon(
+          [
+            [4, -206],
+            [19, -206],
+            [15, -142],
+            [4, -142],
+          ],
+          TRUNK_SHADOW
+        );
+        await sleep(30, token);
+      }
+
+      async function drawTreeTiers(state, token) {
+        for (const [yBase, yTop, halfW, fillColor] of TREE_TIERS) {
+          state.x = 0;
+          state.y = yTop;
+
+          const tierPoints = [[0, yTop], [halfW, yBase]];
+          await moveSmooth(state, halfW, yBase, {
+            steps: 14,
+            delay: 10,
+            strokeColor: "#08331A",
+            lineWidth: 2,
+            turtleColor: "#74C69D",
+            token,
+          });
+
+          const scallops = Math.max(5, Math.floor(halfW / 22));
+          const totalPoints = scallops * 6;
+          for (let i = 1; i <= totalPoints; i++) {
+            const frac = i / totalPoints;
+            const x = halfW - 2 * halfW * frac;
+            const wave = -10 * Math.abs(Math.sin(frac * scallops * Math.PI));
+            const ny = yBase + wave;
+            const angle = Math.atan2(ny - state.y, x - state.x);
+            drawLineSegment(artCtx, state.x, state.y, x, ny, "#08331A", 2);
+            drawTurtleCursor(x, ny, angle, "#74C69D", true);
+            state.x = x;
+            state.y = ny;
+            tierPoints.push([x, ny]);
+            if (i % 2 === 0) {
+              await sleep(8, token);
+            }
+          }
+
+          await moveSmooth(state, 0, yTop, {
+            steps: 14,
+            delay: 10,
+            strokeColor: "#08331A",
+            lineWidth: 2,
+            turtleColor: "#74C69D",
+            token,
+          });
+
+          fillPolygon(tierPoints, fillColor, "#08331A", 2);
+
+          // Escarcha en las puntas de las ramas
+          for (let s = 0; s < scallops; s++) {
+            const f1 = (s + 0.25) / scallops;
+            const f2 = (s + 0.75) / scallops;
+            const x1 = -halfW + 2 * halfW * f1;
+            const x2 = -halfW + 2 * halfW * f2;
+            const xm = (x1 + x2) / 2;
+            drawLineSegment(artCtx, x1, yBase - 6, xm, yBase - 9, "#A8DADC", 2);
+            drawLineSegment(artCtx, xm, yBase - 9, x2, yBase - 6, "#A8DADC", 2);
+          }
+
+          await sleep(20, token);
+        }
+      }
+
+      function treeHalfWidthAt(y) {
+        if (y < -145 || y > 180) return 0;
+        const progress = (185 - y) / (185 - -145);
+        return 12 + progress * 150;
+      }
+
+      async function drawGarlandsAndCollectLights(state, token) {
+        const lights = [];
+        const garlandLevels = [125, 65, 5, -55, -110];
+
+        for (let idx = 0; idx < garlandLevels.length; idx++) {
+          const yLevel = garlandLevels[idx];
+          const hw = treeHalfWidthAt(yLevel) * 0.86;
+          const xStart = idx % 2 === 0 ? -hw : hw;
+          const xEnd = idx % 2 === 0 ? hw : -hw;
+
+          state.x = xStart;
+          state.y = yLevel + 8;
+
+          const steps = 22;
+          for (let i = 1; i <= steps; i++) {
+            const frac = i / steps;
+            const x = xStart + (xEnd - xStart) * frac;
+            const y = yLevel - 20 * Math.sin(frac * Math.PI);
+            const angle = Math.atan2(y - state.y, x - state.x);
+
+            drawLineSegment(artCtx, state.x, state.y, x, y, "#F6D365", 3);
+            drawTurtleCursor(x, y, angle, "#F6D365", true);
+            state.x = x;
+            state.y = y;
+
+            if (i % 4 === 0) {
+              lights.push([x, y, (idx + i) % LIGHT_COLORS.length]);
+            }
+            await sleep(10, token);
+          }
+        }
+
+        const extraCoords = [
+          [0, 148], [-22, 102], [24, 96], [-48, 42], [46, 36],
+          [-12, 22], [-78, -22], [76, -28], [-25, -40], [35, -80],
+          [-105, -86], [108, -92], [-52, -128], [58, -125], [0, -90],
+        ];
+        extraCoords.forEach(([lx, ly], i) => {
+          lights.push([lx, ly, i % LIGHT_COLORS.length]);
+        });
+
+        return lights;
+      }
+
+      async function drawOrnaments(token) {
+        const ornaments = [
+          [-18, 128, 7], [22, 84, 8], [-38, 62, 8], [5, 42, 9],
+          [56, 12, 9], [-66, -5, 9], [-15, -28, 9], [38, -42, 10],
+          [-92, -64, 10], [92, -68, 10], [-44, -95, 10], [18, -112, 10],
+          [124, -122, 10], [-122, -120, 10],
+        ];
+
+        for (let idx = 0; idx < ornaments.length; idx++) {
+          const [ox, oy, radius] = ornaments[idx];
+          const [bodyColor, shineColor] = ORNAMENT_PALETTE[idx % ORNAMENT_PALETTE.length];
+          drawTurtleCursor(ox, oy, 0, "#FFD166", true);
+          drawDot(artCtx, ox, oy + radius + 2, 5, "#FFD166");
+          drawDot(artCtx, ox, oy, radius * 2, bodyColor);
+          drawDot(artCtx, ox - radius * 0.3, oy + radius * 0.3, Math.max(3, radius * 0.45), shineColor);
+          await sleep(30, token);
+        }
+      }
+
+      async function drawGiftBox(state, x, y, w, h, boxColor, ribbonColor, token) {
+        state.x = x;
+        state.y = y;
+        const opts = { steps: 5, delay: 10, strokeColor: "#1E1E2E", lineWidth: 1.5, turtleColor: boxColor, token };
+
+        await moveSmooth(state, x + w, y, opts);
+        await moveSmooth(state, x + w, y + h, opts);
+        await moveSmooth(state, x, y + h, opts);
+        await moveSmooth(state, x, y, opts);
+
+        fillPolygon(
+          [
+            [x, y],
+            [x + w, y],
+            [x + w, y + h],
+            [x, y + h],
+          ],
+          boxColor,
+          "#1E1E2E",
+          1.5
+        );
+
+        drawLineSegment(artCtx, x + w / 2, y + 1, x + w / 2, y + h - 1, ribbonColor, 4);
+        drawLineSegment(artCtx, x + 1, y + h / 2, x + w - 1, y + h / 2, ribbonColor, 4);
+
+        const bx = x + w / 2;
+        const by = y + h;
+        for (const dx of [-8, 8]) {
+          drawLineSegment(artCtx, bx, by, bx + dx, by + 7, ribbonColor, 2.5);
+          drawLineSegment(artCtx, bx + dx, by + 7, bx + dx * 0.5, by + 2, ribbonColor, 2.5);
+          drawLineSegment(artCtx, bx + dx * 0.5, by + 2, bx, by, ribbonColor, 2.5);
+        }
+        await sleep(30, token);
+      }
+
+      async function drawTopStar(state, token) {
+        const starCx = 0;
+        const starCy = 198;
+        const outerR = 26;
+        const innerR = 11;
+        const points = [];
+
+        for (let i = 0; i < 10; i++) {
+          const angle = ((90 + i * 36) * Math.PI) / 180;
+          const r = i % 2 === 0 ? outerR : innerR;
+          points.push([starCx + r * Math.cos(angle), starCy + r * Math.sin(angle)]);
+        }
+
+        drawDot(artCtx, starCx, starCy, 64, "#3B2F13");
+        drawDot(artCtx, starCx, starCy, 44, "#66501B");
+
+        state.x = points[0][0];
+        state.y = points[0][1];
+
+        for (const [px, py] of [...points.slice(1), points[0]]) {
+          await moveSmooth(state, px, py, {
+            steps: 5,
+            delay: 12,
+            strokeColor: "#FFE066",
+            lineWidth: 2,
+            turtleColor: "#FFD700",
+            token,
+          });
+        }
+
+        fillPolygon(points, "#FFD700", "#FFE066", 2);
+        drawDot(artCtx, starCx, starCy, 10, "#FFF9DB");
+        await sleep(40, token);
+      }
+
+      function renderMessage(ctx, text, baseY) {
+        ctx.save();
+        ctx.font = 'italic bold 34px Georgia, "Times New Roman", serif';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "alphabetic";
+
+        ctx.fillStyle = "#4A1C24";
+        ctx.fillText(text, cx(2), cy(baseY - 2));
+
+        ctx.fillStyle = "#FFE8A3";
+        ctx.fillText(text, cx(0), cy(baseY));
+        ctx.restore();
+      }
+
+      async function drawMessageAnimated(token) {
+        const message = "Feliz navidad, los tqm";
+        const baseY = -295;
+        const charStep = 15.5;
+        const startX = -((message.length - 1) * charStep) / 2;
+
+        for (let i = 1; i <= message.length; i++) {
+          const partial = message.slice(0, i);
+          const cursorX = startX + (i - 1) * charStep;
+          drawTurtleCursor(cursorX + 12, baseY + 12, 0, "#FFD700", true);
+          renderMessage(overlayCtx, partial, baseY);
+          await sleep(70, token);
+        }
+
+        // Fijar mensaje final en el lienzo permanente y ocultar la tortuga
+        overlayCtx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+        renderMessage(artCtx, message, baseY);
+
+        for (const [sx, sy] of [[-235, baseY + 18], [235, baseY + 18], [-250, baseY + 6], [250, baseY + 6]]) {
+          drawDot(artCtx, sx, sy, 6, "#FFD166");
+          await sleep(50, token);
+        }
+      }
+
+      function drawFinalDetails(lights, skyStars) {
+        const rng = createRng(2512);
+
+        lights.forEach(([lx, ly, colorIdx], idx) => {
+          const color = LIGHT_COLORS[colorIdx % LIGHT_COLORS.length];
+          if (idx % 2 === 0) {
+            drawDot(artCtx, lx, ly, 12, "#2A334D");
+            drawDot(artCtx, lx, ly, 8, color);
+            drawDot(artCtx, lx, ly, 3, "#FFFFFF");
+          } else {
+            drawDot(artCtx, lx, ly, 7, color);
+          }
+        });
+
+        const starCx = 0;
+        const starCy = 198;
+        const rayLen = 34;
+        for (const angleDeg of [0, 45, 90, 135]) {
+          const rad = (angleDeg * Math.PI) / 180;
+          const dx = Math.cos(rad) * rayLen;
+          const dy = Math.sin(rad) * rayLen;
+          drawLineSegment(artCtx, starCx - dx, starCy - dy, starCx + dx, starCy + dy, "#FFF3B0", 1.5);
+        }
+        drawDot(artCtx, starCx, starCy, 10, "#FFF9DB");
+
+        skyStars.forEach(([sx, sy, size], idx) => {
+          if (idx % 4 === 0) {
+            drawDot(artCtx, sx, sy, size + 2.5, "#FFF9DB");
+          }
+        });
+
+        for (let i = 0; i < 55; i++) {
+          const sx = randUniform(rng, -405, 405);
+          const sy = randUniform(rng, -220, 355);
+          const size = randChoice(rng, [2, 2.5, 3, 4]);
+          const color = randChoice(rng, ["#FFFFFF", "#E2EEFF", "#CFE2FF"]);
+          drawDot(artCtx, sx, sy, size, color);
+        }
+      }
+
+      async function playAnimation() {
+        runToken += 1;
+        const token = runToken;
+
+        setupCanvases();
+        artCtx.fillStyle = BG_COLOR;
+        artCtx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+        overlayCtx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+        statusNote.textContent = "Dibujando árbol de Navidad…";
+        const state = { x: 0, y: 0, angle: 0 };
+
+        try {
+          const skyStars = await drawSkyStars(token);
+          await drawSnowGround(token);
+          await drawTrunk(state, token);
+          await drawTreeTiers(state, token);
+          const lights = await drawGarlandsAndCollectLights(state, token);
+          await drawOrnaments(token);
+
+          await drawGiftBox(state, -108, -214, 48, 38, "#C92A2A", "#FFD43B", token);
+          await drawGiftBox(state, 58, -214, 52, 42, "#1C7ED6", "#F8F9FA", token);
+          await drawGiftBox(state, 22, -218, 34, 28, "#7048E8", "#FFD43B", token);
+
+          await drawTopStar(state, token);
+          await drawMessageAnimated(token);
+
+          drawFinalDetails(lights, skyStars);
+          statusNote.textContent = "Animación completada · Feliz navidad, los tqm";
+        } catch (err) {
+          if (err && err.message !== "cancelled") {
+            console.error(err);
+          }
+        }
+      }
+
+      replayBtn.addEventListener("click", () => {
+        playAnimation();
+      });
+
+      playAnimation();
+    })();
+  </script>
+</body>
+</html>
